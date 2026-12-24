@@ -7,9 +7,18 @@
 #include "usa_stations.h"
 #include "rdsraw.h"
 #include "rds2.h"
+#include "rt880x_open_rf.h"
 
 extern void ApplyTunerSettings();
 extern bool Data_Accelerator;
+#ifdef RT880X_OPEN_BOARD
+extern byte band;
+
+static bool MWInput(unsigned int frequency) {
+  // LW/SW still use the external route, including the overlap at the MW/SW edges.
+  return band == BAND_MW && frequency >= FREQ_MW_LOW_EDGE_MIN_10K && frequency <= FREQ_MW_HIGH_EDGE_MAX_9K;
+}
+#endif
 
 // RDS is decoded in rdsraw.cpp from the raw bits, that works with much weaker signals than the decoder in
 // the tuner. Only the checks of other frequencies use that one, it gives the first PI code quickly.
@@ -413,6 +422,9 @@ void TEF6686::extendBW(bool yesno) {
 }
 
 void TEF6686::SetFreq(uint16_t frequency, byte kHz) {
+#ifdef RT880X_OPEN_BOARD
+  if (!RT880XOpenSelectRF(true)) return;
+#endif
   if (Tuner_Rds2_Active()) Rds2Stop();                                                            // Another station
   // FM without a pilot can have polar stereo. V102 has room for that or for RDS2: polar stereo on the OIRT band only
   UsePatch(tunerVersion == 205 || (tunerVersion == 102 && frequency <= 7400) ? PATCH_POLAR : PATCH_NORMAL, true);
@@ -520,6 +532,9 @@ static bool samMode = false;              // SetFreqFine tuned SAM
 
 // The part below 1 kHz stays when the same frequency is set again, e.g. after a menu
 void TEF6686::SetFreqAM(uint16_t frequency, bool scan) {
+#ifdef RT880X_OPEN_BOARD
+  if (!RT880XOpenSelectRF(false, MWInput(frequency))) return;
+#endif
   byte mode = amOnly ? demodLM : demod;
   if (mode == DEMOD_SAM && !hasSAM()) mode = DEMOD_AM;
   if ((mode == DEMOD_USB || mode == DEMOD_LSB || mode == DEMOD_CW || mode == DEMOD_RTTY || mode == DEMOD_PSK || mode == DEMOD_SAM) && !scan) {
@@ -545,6 +560,9 @@ void TEF6686::SetFreqFine(unsigned int frequency, byte hundredths) {
   const long SAMPLE_RATE = 40612;
   static long last = 0;
   bool air = frequency > FREQ_SW_END;
+#ifdef RT880X_OPEN_BOARD
+  if (!RT880XOpenSelectRF(air, MWInput(frequency))) return;
+#endif
   byte mode = air ? demodAIR : amOnly ? demodLM : demod;
   UsePatch((air ? PATCH_AIR : PATCH_NORMAL) | (mode == DEMOD_NFM ? PATCH_NFM : PATCH_SSB));
   fine = hundredths;
@@ -591,6 +609,9 @@ void TEF6686::SetFreqFine(unsigned int frequency, byte hundredths) {
 }
 
 void TEF6686::SetFreqAIR(unsigned int frequency, int tens) {
+#ifdef RT880X_OPEN_BOARD
+  if (!RT880XOpenSelectRF(true)) return;
+#endif
   if (demodAIR == DEMOD_WFM) {                                                                  // The FM part of the tuner, which goes up to 210 MHz
     SetFreq(frequency / 10, frequency % 10);
     return;

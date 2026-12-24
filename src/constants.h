@@ -187,7 +187,12 @@
 #define EE_PRESETS_CNT                99    // When set > 99 change the complete EEPROM adressing!
 #define EE_CHECKBYTE_VALUE            20     // 0 ~ 255,add new entry, change for new value
 #define EE_PRESETS_FREQUENCY          0     // Default value when memory channel should be skipped!
+#ifdef RT880X_OPEN_BOARD
+#define EE_TOTAL_CNT                  2720  // The RT-880X Open board setting is appended.
+#define EE_BYTE_RT880X_MW_FERRITE      2719
+#else
 #define EE_TOTAL_CNT                  2719  // Total occupied eeprom bytes
+#endif
 
 #define EE_PRESETS_BAND_START         0     // 99 * 1 byte
 #define EE_PRESET_BW_START            99    // 99 * 1 byte

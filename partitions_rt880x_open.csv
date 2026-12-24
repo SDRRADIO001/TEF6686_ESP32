@@ -1,0 +1,6 @@
+# RT-880X Open 8 MiB test layout; not compatible with the shipping settings.
+# Name      ,Type ,SubType  ,Offset   ,Size
+nvs         ,data ,nvs      ,0x9000   ,0x5000
+app         ,app  ,factory  ,0x10000  ,0x5E0000
+spiffs      ,data ,spiffs   ,0x5F0000 ,0x200000
+coredump    ,data ,coredump ,0x7F0000 ,0x10000

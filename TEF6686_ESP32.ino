@@ -3,6 +3,7 @@
 #include <WiFiClient.h>
 #include <EEPROM.h>
 #include <Wire.h>
+#include "src/rt880x_open_rf.h"
 #include <math.h>
 #include <ESP32Time.h>              // https://github.com/fbiego/ESP32Time
 #include <TimeLib.h>                // https://github.com/PaulStoffregen/Time
@@ -557,6 +558,9 @@ void setup() {
   setupmode = true;
   EEPROM.begin(EE_TOTAL_CNT);
   if (EEPROM.readByte(EE_BYTE_CHECKBYTE) != EE_CHECKBYTE_VALUE) DefaultSettings();
+#ifdef RT880X_OPEN_BOARD
+  RT880XOpenSetMWFerrite(EEPROM.readByte(EE_BYTE_RT880X_MW_FERRITE) == 1);
+#endif
 
   // An erased or new byte reads 0xFF and means enabled; existing settings are kept.
   // A build with ARS defined in the TFT_eSPI User_Setup keeps working: the panel type
@@ -961,11 +965,15 @@ void setup() {
   TuneProbe(TEF);
 #endif
 
+#ifdef RT880X_OPEN_BOARD
+  keypadpresent = RT880XOpenInitRF();
+#else
   Wire.beginTransmission(0x20);
   Wire.write(0x06);
   Wire.write(0xFF);
   Wire.write(0xFF);
   keypadpresent = (Wire.endTransmission() == 0);
+#endif
   if (keypadpresent) {
     // Let the inputs settle, then discard one sample. The read also clears a pending INT.
     delay(50);
@@ -4378,7 +4386,13 @@ void doBW() {
 // 15 - 22 the modes, 23 - 29 the settings of the mode, 30 OK, in 4 columns. In SSB the filter is always 3 kHz.
 // On FM the filter under the cursor is applied at once, on the AM bands only on a push. A push
 // confirms, saves and closes (except on iMS and EQ); MODE closes and restores what it opened with.
+#ifdef RT880X_OPEN_BOARD
+static bool mwFerriteOpen;
+#endif
 void BWSelectorOpen() {
+#ifdef RT880X_OPEN_BOARD
+  mwFerriteOpen = RT880XOpenMWFerrite();
+#endif
   BWsetOpen = BWset;
   memcpy(BWsetsOpen, BWsets, sizeof(BWsets));
   nrOpen = radio.nr;
@@ -4461,10 +4475,17 @@ void BWButtonRect(byte sel, int &x, int &y, int &w, int &h) {
 
 // Settings of the mode that is on, from button 13: gain control, CW pitch and reverse, noise reduction, the
 // sideband of SAM, the speed of RTTY and the search for a CW or PSK31 signal. The squelch is the knob.
-enum { OPTION_NONE, OPTION_AGC, OPTION_PITCH, OPTION_REVERSE, OPTION_NR, OPTION_SIDE, OPTION_SPEED, OPTION_SEARCH };
+enum { OPTION_NONE, OPTION_AGC, OPTION_PITCH, OPTION_REVERSE, OPTION_NR, OPTION_SIDE, OPTION_SPEED, OPTION_SEARCH
+#ifdef RT880X_OPEN_BOARD
+       , OPTION_MW_ANTENNA
+#endif
+};
 
 byte BWOption(byte sel) {
   if (band < BAND_GAP || sel < BW_AM_OPTION || sel >= BW_AM_OK) return OPTION_NONE;
+#ifdef RT880X_OPEN_BOARD
+  if (band == BAND_MW && sel == BW_AM_OK - 1) return OPTION_MW_ANTENNA;
+#endif
   static const byte am[] = {OPTION_NR}, sam[] = {OPTION_NR, OPTION_SIDE}, ssb[] = {OPTION_AGC, OPTION_NR},
                     cw[] = {OPTION_AGC, OPTION_PITCH, OPTION_REVERSE, OPTION_NR, OPTION_SEARCH},
                     rtty[] = {OPTION_AGC, OPTION_REVERSE, OPTION_SPEED, OPTION_NR}, psk[] = {OPTION_AGC, OPTION_NR, OPTION_SEARCH};
@@ -4500,6 +4521,9 @@ static String BWOptionLabel(byte option) {
     case OPTION_SIDE: return radio.samSide == 1 ? "Upper SB" : radio.samSide == 2 ? "Lower SB" : "Both SB";
     case OPTION_SPEED: return rttyMode == 1 ? "50/450" : rttyMode == 2 ? "75/170" : "45/170";
     case OPTION_SEARCH: return "Search";
+#ifdef RT880X_OPEN_BOARD
+    case OPTION_MW_ANTENNA: return RT880XOpenMWFerrite() ? "MW FER" : "MW SMA";
+#endif
   }
   return "";
 }
@@ -4510,6 +4534,9 @@ static bool BWOptionActive(byte option) {
     case OPTION_REVERSE: return CWActive() ? radio.cwReverse : rttyReverse;
     case OPTION_NR: return radio.nr;
     case OPTION_SIDE: return radio.samSide != 0;
+#ifdef RT880X_OPEN_BOARD
+    case OPTION_MW_ANTENNA: return RT880XOpenMWFerrite();
+#endif
   }
   return false;
 }
@@ -4517,6 +4544,18 @@ static bool BWOptionActive(byte option) {
 // A push or a touch on a setting changes it at once
 void BWOptionChange(byte sel) {
   switch (BWOption(sel)) {
+#ifdef RT880X_OPEN_BOARD
+    case OPTION_MW_ANTENNA: {
+      const bool old = RT880XOpenMWFerrite();
+      RT880XOpenSetMWFerrite(!old);
+      if (RT880XOpenSelectRF(false, true)) RetuneAM();
+      else {
+        RT880XOpenSetMWFerrite(old);
+        RT880XOpenSelectRF(false, true);
+      }
+      break;
+    }
+#endif
     case OPTION_AGC:
       agcFast = !agcFast;
       radio.setSSBAGC(agcFast);
@@ -4655,6 +4694,9 @@ void BWSelectorClose(bool save) {
       EEPROM.writeByte(EE_BYTE_NR, radio.nr);
       EEPROM.writeByte(EE_BYTE_SAM_SIDE, radio.samSide);
       EEPROM.writeByte(EE_BYTE_RTTY_MODE, rttyMode);
+#ifdef RT880X_OPEN_BOARD
+      if (band == BAND_MW) EEPROM.writeByte(EE_BYTE_RT880X_MW_FERRITE, RT880XOpenMWFerrite());
+#endif
       EEPROM.commit();
     }
     EEPROM.writeByte(EE_BYTE_AMDEMOD, radio.demod);
@@ -4664,6 +4706,12 @@ void BWSelectorClose(bool save) {
   } else {
     if (band > BAND_GAP) {
       bool retune = demodOpen != Demod() || pitchOpen != radio.cwPitch || cwReverseOpen != radio.cwReverse || samSideOpen != radio.samSide || rttyModeOpen != rttyMode;
+#ifdef RT880X_OPEN_BOARD
+      if (band == BAND_MW && RT880XOpenMWFerrite() != mwFerriteOpen) {
+        RT880XOpenSetMWFerrite(mwFerriteOpen);
+        retune = true;
+      }
+#endif
       radio.nr = nrOpen;
       finestep = finestepOpen;
       radio.samSide = samSideOpen;
@@ -5540,6 +5588,9 @@ void MuteScreen(bool setting) {
 }
 
 void DefaultSettings() {
+#ifdef RT880X_OPEN_BOARD
+  EEPROM.writeByte(EE_BYTE_RT880X_MW_FERRITE, 0);
+#endif
   EEPROM.writeByte(EE_BYTE_ARS_DISPLAY, 0);
   for (byte i = 0; i < 30; i++) {  // empty halls of fame
     EEPROM.writeByte(EE_SNAKE_SCORES + i, 0xFF);
