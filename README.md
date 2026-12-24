@@ -1,3 +1,13 @@
+# RT-880X Open
+
+本项目分叉自 [PE5PVB/TEF6686_ESP32](https://github.com/PE5PVB/TEF6686_ESP32)，
+以 [v300（v3.0.0）](https://github.com/PE5PVB/TEF6686_ESP32/tree/v300) 为基线，
+面向 RT-880X V16 硬件进行适配，目前尚未完成真机验证。
+
+本项目不是上游官方发布，继续采用 GNU GPL v3。
+
+
+
 [![contributions welcome](https://img.shields.io/badge/contributions-welcome-brightgreen.svg?style=flat)](https://github.com/PE5PVB/TEF6686_ESP32#contributing)
 [![License](https://img.shields.io/badge/license%20-%20GNU_GPLv3-GPLv3?color=blue)](https://github.com/PE5PVB/TEF6686_ESP32/blob/main/LICENSE)
 
