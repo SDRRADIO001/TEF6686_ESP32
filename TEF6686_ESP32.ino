@@ -228,7 +228,11 @@ byte amcodectcount;
 byte amgain;
 byte HighCutLevel;
 byte HighCutOffset;
-byte items[11] = {10, 10, 8, 10, 10, 10, 10, 10, 10, 9, 7};  // the Device page count is set by BuildMenu()
+byte items[] = {10, 10, 8, 10, 10, 10, 10, 10, 10, 9, 7
+#ifdef RT880X_OPEN_BOARD
+                , 2
+#endif
+};  // the Device page count is set by BuildMenu()
 byte iMSEQ;
 byte iMSset;
 byte language;
@@ -560,6 +564,7 @@ void setup() {
   if (EEPROM.readByte(EE_BYTE_CHECKBYTE) != EE_CHECKBYTE_VALUE) DefaultSettings();
 #ifdef RT880X_OPEN_BOARD
   RT880XOpenSetMWFerrite(EEPROM.readByte(EE_BYTE_RT880X_MW_FERRITE) == 1);
+  RT880XOpenSetAMPreamp(EEPROM.readByte(EE_BYTE_RT880X_AM_PREAMP) != RT880X_AM_PREAMP_OFF);
 #endif
 
   // An erased or new byte reads 0xFF and means enabled; existing settings are kept.
@@ -936,7 +941,11 @@ void setup() {
 
   tft.fillScreen(BackgroundColor);
   tftPrint(ACENTER, textUI(8), 160, 3, PrimaryColor, PrimaryColorSmooth, 28);
+#ifdef RT880X_OPEN_BOARD
+  tftPrint(ACENTER, "RT-880X Open " RT880X_OPEN_VERSION, 160, 152, PrimaryColor, PrimaryColorSmooth, 16);
+#else
   tftPrint(ACENTER, "Software " + String(VERSION), 160, 152, PrimaryColor, PrimaryColorSmooth, 16);
+#endif
 
   tft.fillRect(136, 230, 16, 6, GreyoutColor);
   tft.fillRect(168, 230, 16, 6, GreyoutColor);
@@ -1167,6 +1176,9 @@ void AttakyKeyEvents() {
 #endif
 
 void loop() {
+#ifdef RT880X_OPEN_BOARD
+  BWRefreshAirPathButtons();
+#endif
   morseStep();
   AboutTick();
   wifiPoll();
@@ -2729,6 +2741,11 @@ void ButtonPress() {
     } else {
       if (menu) DoMenu();
       if (BWtune) {
+#ifdef RT880X_OPEN_BOARD
+        if (BWRFPathSelect(BWsettemp)) {
+          // Runtime RF path; leave the selector open for comparison.
+        } else
+#endif
         if (BWSelectorModeAt(BWsettemp) != 255) {
           BWSelectorDemod(BWSelectorModeAt(BWsettemp));
           BWSelectorClose(true);
@@ -4415,7 +4432,11 @@ void BWSelectorOpen() {
 void RetuneAM() {
 #ifdef HAS_AIR_BAND
   if (band == BAND_AIR) {
+#ifdef RT880X_OPEN_BOARD
+    radio.SetFreqAIR(frequency_AIR, AirHundredHz() ? radio.fine : -1);
+#else
     radio.SetFreqAIR(frequency_AIR);
+#endif
     return;
   }
 #endif
@@ -4477,14 +4498,18 @@ void BWButtonRect(byte sel, int &x, int &y, int &w, int &h) {
 // sideband of SAM, the speed of RTTY and the search for a CW or PSK31 signal. The squelch is the knob.
 enum { OPTION_NONE, OPTION_AGC, OPTION_PITCH, OPTION_REVERSE, OPTION_NR, OPTION_SIDE, OPTION_SPEED, OPTION_SEARCH
 #ifdef RT880X_OPEN_BOARD
-       , OPTION_MW_ANTENNA
+       , OPTION_MW_ANTENNA, OPTION_AIR_PATH
 #endif
 };
 
 byte BWOption(byte sel) {
   if (band < BAND_GAP || sel < BW_AM_OPTION || sel >= BW_AM_OK) return OPTION_NONE;
 #ifdef RT880X_OPEN_BOARD
-  if (band == BAND_MW && sel == BW_AM_OK - 1) return OPTION_MW_ANTENNA;
+  if (band == BAND_MW && sel == BW_RF_PATH) return OPTION_MW_ANTENNA;
+  if (band == BAND_AIR && RT880XOpenAirMixerEligible(
+      RT880XOpenAirCarrier100Hz(frequency_AIR, AirHundredHz() ? radio.fine : -1), Demod() == DEMOD_AM)) {
+    if (sel == BW_RF_PATH) return OPTION_AIR_PATH;
+  }
 #endif
   static const byte am[] = {OPTION_NR}, sam[] = {OPTION_NR, OPTION_SIDE}, ssb[] = {OPTION_AGC, OPTION_NR},
                     cw[] = {OPTION_AGC, OPTION_PITCH, OPTION_REVERSE, OPTION_NR, OPTION_SEARCH},
@@ -4523,6 +4548,8 @@ static String BWOptionLabel(byte option) {
     case OPTION_SEARCH: return "Search";
 #ifdef RT880X_OPEN_BOARD
     case OPTION_MW_ANTENNA: return RT880XOpenMWFerrite() ? "MW FER" : "MW SMA";
+    case OPTION_AIR_PATH:
+      return RT880XOpenAirClockStopUnconfirmed() ? "LO Error" : RT880XOpenMixerActive() ? "Mixer" : "Direct";
 #endif
   }
   return "";
@@ -4535,7 +4562,8 @@ static bool BWOptionActive(byte option) {
     case OPTION_NR: return radio.nr;
     case OPTION_SIDE: return radio.samSide != 0;
 #ifdef RT880X_OPEN_BOARD
-    case OPTION_MW_ANTENNA: return RT880XOpenMWFerrite();
+    case OPTION_MW_ANTENNA: return RT880XOpenMWRouteReady();
+    case OPTION_AIR_PATH: return radio.AirDirectReady() || RT880XOpenMixerActive();
 #endif
   }
   return false;
@@ -4645,6 +4673,47 @@ void drawBWButton(byte sel, bool selected) {
   drawButton(label, x, y, w, h, active, selected, sel != BWSelectorOK());
 }
 
+#ifdef RT880X_OPEN_BOARD
+// Remote tuning can change eligibility while BW is open.
+void BWRefreshAirPathButtons() {
+  static bool shown = false, mixed = false, direct = false, clockError = false;
+  if (!BWtune || band != BAND_AIR) {
+    shown = false;
+    return;
+  }
+  const bool show = BWOption(BW_RF_PATH) == OPTION_AIR_PATH;
+  const bool nextMixed = RT880XOpenMixerActive(), nextDirect = radio.AirDirectReady();
+  const bool nextError = RT880XOpenAirClockStopUnconfirmed();
+  if (show && (!shown || mixed != nextMixed || direct != nextDirect || clockError != nextError)) {
+    drawBWButton(BW_RF_PATH, BWsettemp == BW_RF_PATH);
+  } else if (!show && shown) {
+    BWRestoreRFPathSlot();
+    if (!BWSlotUsed(BWsettemp)) BWsettemp = BWSelectorOK();
+  }
+  shown = show;
+  mixed = nextMixed;
+  direct = nextDirect;
+  clockError = nextError;
+}
+
+bool BWRFPathSelect(byte sel) {
+  const byte option = BWOption(sel);
+  if (option != OPTION_AIR_PATH && option != OPTION_MW_ANTENNA) return false;
+  const byte old = BWsettemp;
+  BWsettemp = sel;
+  if (option == OPTION_MW_ANTENNA) {
+    BWOptionChange(sel);
+  } else {
+    const bool enable = !RT880XOpenMixerActive() && !RT880XOpenAirClockStopUnconfirmed();
+    radio.SelectAirMixer(frequency_AIR, AirHundredHz() ? radio.fine : -1, enable);
+    doBW();
+  }
+  if (old != sel && BWSlotUsed(old)) drawBWButton(old, false);
+  drawBWButton(sel, true);
+  return true;
+}
+#endif
+
 void BWSelectorPreview() {
   if (BWsettemp > BWFilters() && !(band < BAND_GAP && BWsettemp == BW_FM_AUTO)) return;          // Only a filter
   BWset = BWOfPosition(BWsettemp);
@@ -4653,9 +4722,18 @@ void BWSelectorPreview() {
 
 void BWSelectorDemod(byte demod) {
   if (demod > DEMOD_PSK || demod == Demod()) return;
+#ifdef RT880X_OPEN_BOARD
+  const bool wasAM = Demod() == DEMOD_AM;
+#endif
   finestep = false;
   Demod() = demod;
   BWset = BWsetOfBand();
+#ifdef RT880X_OPEN_BOARD
+  if (band == BAND_AIR) {
+    if (radio.RetuneAirDemod(frequency_AIR, -1, wasAM)) finestep = true;
+  }
+  else
+#endif
   RetuneAM();
   doBW();
   BWsetOpen = BWset;
@@ -4717,9 +4795,18 @@ void BWSelectorClose(bool save) {
       radio.samSide = samSideOpen;
       rttyMode = rttyModeOpen;
       radio.rttyShift = rttyShifts[rttyMode];
+#ifdef RT880X_OPEN_BOARD
+      const byte previousDemod = Demod();
+#endif
       Demod() = demodOpen;
       radio.cwPitch = pitchOpen;
       radio.cwReverse = cwReverseOpen;
+#ifdef RT880X_OPEN_BOARD
+      if (retune && band == BAND_AIR && previousDemod != demodOpen) {
+        if (radio.RetuneAirDemod(frequency_AIR, AirHundredHz() ? radio.fine : -1, previousDemod == DEMOD_AM)) finestep = true;
+        retune = false;
+      }
+#endif
       if (retune) RetuneAM();
       rttyReverse = rttyReverseOpen;
       if (agcFast != agcFastOpen) radio.setSSBAGC(agcFastOpen);
@@ -4761,7 +4848,7 @@ static void BWSelectorStep(bool up) {
     count++;
   }
   if (band < BAND_GAP) BWSelectorPreview();
-  drawBWButton(old, false);
+  if (BWSlotUsed(old)) drawBWButton(old, false);
   drawBWButton(BWsettemp, true);
   cuePosition(index, count);
 }
@@ -5590,6 +5677,7 @@ void MuteScreen(bool setting) {
 void DefaultSettings() {
 #ifdef RT880X_OPEN_BOARD
   EEPROM.writeByte(EE_BYTE_RT880X_MW_FERRITE, 0);
+  EEPROM.writeByte(EE_BYTE_RT880X_AM_PREAMP, 0);
 #endif
   EEPROM.writeByte(EE_BYTE_ARS_DISPLAY, 0);
   for (byte i = 0; i < 30; i++) {  // empty halls of fame
@@ -7135,6 +7223,11 @@ uint16_t HSVtoRGB565(float h, float s, float v) {
 }
 
 const char* textUI(uint16_t number) {
+#ifdef RT880X_OPEN_BOARD
+  if (number == TEXT_AM_RF) return language == LANGUAGE_CHS ? "AM 射频" : "AM RF";
+  if (number == TEXT_AM_PREAMP) return language == LANGUAGE_CHS ? "AM 前置放大" : "AM Preamp";
+  if (number == TEXT_AM_PREAMP_SAVE_ERROR) return language == LANGUAGE_CHS ? "设置失败" : "Apply failed";
+#endif
   if (number >= language_entrynumber) return "Overflow";
   return (const char*)pgm_read_ptr(&(myLanguage[language][number]));
 }

@@ -260,6 +260,9 @@ void SetSquelchMode(byte mode);
 int SquelchLevelValue();
 void DrawSquelchMode(TFT_eSprite &spr, int x, int y, uint8_t datum);
 void drawButton(const char* text, int x, int y, int w, int h, bool active, bool selected, bool showUnderline);
+#ifdef RT880X_OPEN_BOARD
+void BWRestoreRFPathSlot();
+#endif
 String removeNewline(String inputString);
 String shortLine(String text);
 void showMenuOpenTouchButtons();

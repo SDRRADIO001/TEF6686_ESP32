@@ -56,6 +56,9 @@ extern void BWSelectorOpen();
 extern void BWSelectorPreview();
 extern void BWSelectorToggle(bool ims);
 extern void BWSelectorClose(bool save);
+#ifdef RT880X_OPEN_BOARD
+extern bool BWRFPathSelect(byte sel);
+#endif
 extern void SelectBand();
 extern void BuildAdvancedRDS();
 extern void doBandToggle();

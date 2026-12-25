@@ -13,6 +13,15 @@ extern void ApplyTunerSettings();
 extern bool Data_Accelerator;
 #ifdef RT880X_OPEN_BOARD
 extern byte band;
+static unsigned int suspendedMixerFreq = 0;
+static int suspendedMixerTens = -1;
+static unsigned int appliedMixerFreq = 0;
+static int appliedMixerTens = -1;
+static bool airDemodRetune = false;
+
+static void ForgetSuspendedMixerOnTune() {
+  if (!airDemodRetune) suspendedMixerFreq = 0;
+}
 
 static bool MWInput(unsigned int frequency) {
   // LW/SW still use the external route, including the overlap at the MW/SW edges.
@@ -423,6 +432,7 @@ void TEF6686::extendBW(bool yesno) {
 
 void TEF6686::SetFreq(uint16_t frequency, byte kHz) {
 #ifdef RT880X_OPEN_BOARD
+  ForgetSuspendedMixerOnTune();
   if (!RT880XOpenSelectRF(true)) return;
 #endif
   if (Tuner_Rds2_Active()) Rds2Stop();                                                            // Another station
@@ -514,25 +524,39 @@ static bool ReadMemory(uint16_t address, uint16_t &value) {
 // An AM preset of the original mutes the sound for 73 ms or more. The patch has shorter waiting times, which
 // only goes well when the level control is faster during the mute. The fade takes 1 ms instead of 10; the
 // tuner puts that one back itself when it changes over the oscillator, so it is written every time.
-static void TuneAM(uint16_t frequency) {
+static bool TuneAM(uint16_t frequency) {
   carrierReads = 0;
   bool fast = Data_Accelerator;
   Data_Accelerator = true;
   Tuner_Write_Memory(tunerVersion == 102 ? 0x0506 : 0x051F, 3000);                                     // Was 655
   Tuner_Write_Memory(tunerVersion == 102 ? 0x0750 : 0x189E, FadeSpeed());
   Data_Accelerator = fast;
+#ifdef RT880X_OPEN_BOARD
+  uint8_t cmd[] = {TEF_AM, Cmd_Tune_To, 1, 0, 1, uint8_t(frequency >> 8), uint8_t(frequency)};
+  if (!Tuner_WriteBuffer(cmd, sizeof(cmd))) {
+    tunedAM = 0;
+    return false;
+  }
+#else
   devTEF_Radio_Tune_AM(frequency);
+#endif
   tunedAM = frequency;
+  return true;
 }
 
 static unsigned int stationFine = 0;      // The last frequency of SetFreqFine in kHz
 static bool lowerSide = false;            // SetFreqFine used LSB
 static bool cwNarrow = false;             // The patch puts the filtered tone in the sound
 static bool samMode = false;              // SetFreqFine tuned SAM
+#ifdef RT880X_OPEN_BOARD
+static bool airDirectTuned = false;
+bool TEF6686::AirDirectReady() const { return airDirectTuned && RT880XOpenAirDirectActive(); }
+#endif
 
 // The part below 1 kHz stays when the same frequency is set again, e.g. after a menu
 void TEF6686::SetFreqAM(uint16_t frequency, bool scan) {
 #ifdef RT880X_OPEN_BOARD
+  ForgetSuspendedMixerOnTune();
   if (!RT880XOpenSelectRF(false, MWInput(frequency))) return;
 #endif
   byte mode = amOnly ? demodLM : demod;
@@ -561,6 +585,11 @@ void TEF6686::SetFreqFine(unsigned int frequency, byte hundredths) {
   static long last = 0;
   bool air = frequency > FREQ_SW_END;
 #ifdef RT880X_OPEN_BOARD
+  ForgetSuspendedMixerOnTune();
+  if (air && RT880XOpenMixerActive() && demodAIR == DEMOD_AM) {
+    SetFreqAIR(frequency, hundredths);
+    return;
+  }
   if (!RT880XOpenSelectRF(air, MWInput(frequency))) return;
 #endif
   byte mode = air ? demodAIR : amOnly ? demodLM : demod;
@@ -608,8 +637,61 @@ void TEF6686::SetFreqFine(unsigned int frequency, byte hundredths) {
   }
 }
 
+// The fixed IF uses the normal AM patch, never the direct VHF patch.
+#ifdef RT880X_OPEN_BOARD
+bool TEF6686::SelectAirMixer(unsigned int frequency, int tens, bool enable) {
+  ForgetSuspendedMixerOnTune();
+  airDirectTuned = false;
+  const uint32_t carrier = RT880XOpenAirCarrier100Hz(frequency, tens);
+  if (enable && RT880XOpenAirMixerEligible(carrier, demodAIR == DEMOD_AM)) {
+    UsePatch(PATCH_NORMAL);
+    if (tunedAM == 10700 || TuneAM(10700)) {
+      if (RT880XOpenPrepareMixer(carrier)) {
+        appliedMixerFreq = frequency;
+        appliedMixerTens = tens;
+        fine = tens >= 0 ? tens / 10 * 10 : 0;
+        return true;
+      }
+    }
+  }
+  // Reapply the direct patch and RF tune even after a partially applied mixed tune.
+  if (RT880XOpenSelectRF(true)) SetFreqAIR(frequency, tens);
+  return false;
+}
+
+// Only explicit demod changes, including BW cancel, can suspend or restore Mixer.
+bool TEF6686::RetuneAirDemod(unsigned int frequency, int tens, bool wasAM) {
+  const bool isAM = demodAIR == DEMOD_AM;
+  if (wasAM && !isAM) {
+    suspendedMixerFreq = RT880XOpenMixerActive() && appliedMixerFreq == frequency ? frequency : 0;
+    suspendedMixerTens = appliedMixerTens;
+  }
+  airDemodRetune = true;  // SetFreqAIR can call SetFreq or SetFreqFine for non-AM.
+  bool restoreFine = false;
+  if (!wasAM && isAM && suspendedMixerFreq == frequency && frequency != 0) {
+    suspendedMixerFreq = 0;  // Consume before attempting; a failure must not auto-retry.
+    SelectAirMixer(frequency, suspendedMixerTens, true);
+    restoreFine = suspendedMixerTens >= 0;
+  } else {
+    if (suspendedMixerFreq != frequency || isAM) suspendedMixerFreq = 0;
+    SetFreqAIR(frequency, tens);
+  }
+  airDemodRetune = false;
+  return restoreFine;
+}
+#endif
+
 void TEF6686::SetFreqAIR(unsigned int frequency, int tens) {
 #ifdef RT880X_OPEN_BOARD
+  ForgetSuspendedMixerOnTune();
+  if (RT880XOpenMixerActive()) {
+    const byte oldPatch = patchVariant;
+    SelectAirMixer(frequency, tens, true);
+    extern byte BWset;
+    if (oldPatch != patchVariant && demodAIR == DEMOD_AM) setAMFilter(BWset);
+    return;
+  }
+  airDirectTuned = false;
   if (!RT880XOpenSelectRF(true)) return;
 #endif
   if (demodAIR == DEMOD_WFM) {                                                                  // The FM part of the tuner, which goes up to 210 MHz
@@ -630,7 +712,11 @@ void TEF6686::SetFreqAIR(unsigned int frequency, int tens) {
   fine = tens >= 0 ? tens / 10 * 10 : 0;
   unsigned long total = (unsigned long)(frequency - part) * 10 + rest;                          // In 100 Hz
   Tuner_Write_Memory(tunerVersion == 102 ? 0x07FA : 0x17BA, total % 100);
+#ifdef RT880X_OPEN_BOARD
+  airDirectTuned = TuneAM(total / 100);
+#else
   TuneAM(total / 100);
+#endif
 }
 
 void TEF6686::setOffset(int8_t offset) {

@@ -79,6 +79,9 @@ void doTouchEvent(uint16_t x, uint16_t y) {
         if (BWSlotUsed(i) && x > bx && x < bx + bw && y > by && y < by + bh) sel = i;
       }
       if (!sel) return;
+#ifdef RT880X_OPEN_BOARD
+      if (BWRFPathSelect(sel)) return;
+#endif
       BWsettemp = sel;
       if (sel == BWSelectorOK()) {
         leave = true;

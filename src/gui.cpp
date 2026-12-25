@@ -9,6 +9,7 @@
 #include "cw.h"
 #include "splash.h"
 #include "Tuner_Interface.h"
+#include "rt880x_open_rf.h"
 #include <WiFi.h>
 #include <Wire.h>
 #include <EEPROM.h>
@@ -3006,6 +3007,20 @@ void showBWSelector() {
   for (byte sel = 1; sel <= BWSelectorOK(); sel++) if (BWSlotUsed(sel)) drawBWButton(sel, false);
 }
 
+#ifdef RT880X_OPEN_BOARD
+void BWRestoreRFPathSlot() {
+  int x, y, w, h;
+  if (BWSlotUsed(BW_RF_PATH)) {
+    drawBWButton(BW_RF_PATH, BWsettemp == BW_RF_PATH);
+    return;
+  }
+  BWButtonRect(BW_RF_PATH, x, y, w, h);
+  tft.setViewport(x - 2, y - 2, w + 4, h + 4);
+  tft.pushImage(2 - x, 2 - y, 320, 240, ThemeBase() == 7 ? configurationbackground_wo : configurationbackground);
+  tft.resetViewport();
+}
+#endif
+
 void BuildFreqKeypad() {
   switch (ThemeBase()) {
     case 7: tft.pushImage(0, 0, 320, 240, configurationbackground_wo); break;
@@ -3179,7 +3194,11 @@ void BuildMenu() {
 
     for (byte i = 0; i < items[menupage]; i++) ShowOneButton(i, false);
   } else {
-    for (byte i = 0; i < 10; i++) ShowOneLine(ITEM1 + i * ITEM_GAP, i, i == menuitem);
+    byte lines = 10;
+#ifdef RT880X_OPEN_BOARD
+    if (menupage == AMRFSETTINGS) lines = items[menupage];
+#endif
+    for (byte i = 0; i < lines; i++) ShowOneLine(ITEM1 + i * ITEM_GAP, i, i == menuitem);
   }
 
   analogWrite(SMETERPIN, 0);
@@ -4857,6 +4876,17 @@ void showMenuOpenTouchButtons() {
 }
 
 void DoMenu() {
+#ifdef RT880X_OPEN_BOARD
+  if (!menuopen && menupage == AMSETTINGS && menuitem == AM_RF_MENU_ITEM) {
+    cueOpen();
+    menupage = AMRFSETTINGS;
+    menuitem = 0;
+    menuoption = ITEM1;
+    submenu = true;
+    BuildMenu();
+    return;
+  }
+#endif
   if (!menuopen && menupage == MAINSETTINGS && menuitem == 0) {
     cueOpen();
     menupage = DEVICESETTINGS;
@@ -6045,11 +6075,20 @@ String shortLine(String text) {
 // Edits are staged: OK applies, MODE cancels. Actions always start at No.
 static byte setupValue;
 static bool meterCalibrationActive;
+#ifdef RT880X_OPEN_BOARD
+static bool amRFApplyError;
+#endif
 
 bool IsSetupPage(byte page) {
+#ifdef RT880X_OPEN_BOARD
+  if (page == AMRFSETTINGS) return true;
+#endif
   return page == DEVICESETTINGS;
 }
 int SetupMenuTitle(byte page) {
+#ifdef RT880X_OPEN_BOARD
+  if (page == AMRFSETTINGS) return TEXT_AM_RF;
+#endif
   if (page == DEVICESETTINGS) return 335;
   return 189 + page - 1;
 }
@@ -6077,12 +6116,19 @@ static bool SetupIsAction(byte page, byte item) {        // yes / no prompts
   return page == DEVICESETTINGS && (DeviceRow(item) == DEV_CALIBRATE || DeviceRow(item) == DEV_RESET);
 }
 int SetupMenuLabel(byte page, byte item) {
+#ifdef RT880X_OPEN_BOARD
+  if (page == AMSETTINGS && item == AM_RF_MENU_ITEM) return TEXT_AM_RF;
+  if (page == AMRFSETTINGS) return item == 0 ? 36 : item == 1 ? TEXT_AM_PREAMP : 0;
+#endif
   if (page == MAINSETTINGS && item == 0) return 334;
   static const int device[] = {108, 338, 339, 341, 340, 350, 342, 283, 343, 81, 70};
   if (page == DEVICESETTINGS && DeviceRow(item) != DEV_NONE) return device[DeviceRow(item)];
   return 0;
 }
 static byte SetupCurrentValue(byte page, byte item) {
+#ifdef RT880X_OPEN_BOARD
+  if (page == AMRFSETTINGS) return item == 0 ? amgain / 6 : RT880XOpenAMPreamp();
+#endif
   if (page == DEVICESETTINGS) {
     switch (DeviceRow(item)) {
       case DEV_MODEL: return hardwaremodel;
@@ -6097,6 +6143,13 @@ static byte SetupCurrentValue(byte page, byte item) {
   return 0;
 }
 static String SetupValueText(byte page, byte item, byte value) {
+#ifdef RT880X_OPEN_BOARD
+  if (page == AMRFSETTINGS) {
+    if (item == 0) return value ? String(value * 6, DEC) + " dB" : String(textUI(30));
+    if (language == LANGUAGE_CHS) return value ? "开启" : "关闭";
+    return value ? "On" : "Off";
+  }
+#endif
   if (page == DEVICESETTINGS && DeviceRow(item) == DEV_MODEL) return textUI(109 + value);
   if (SetupIsAction(page, item)) return textUI(value ? 345 : 344);
   if (page == DEVICESETTINGS && DeviceRow(item) == DEV_METER) return textUI(349);
@@ -6108,6 +6161,9 @@ static String SetupValueText(byte page, byte item, byte value) {
   return textUI(value ? 31 : 30);
 }
 String SetupMenuValue(byte page, byte item) {
+#ifdef RT880X_OPEN_BOARD
+  if (page == AMRFSETTINGS) return SetupValueText(page, item, SetupCurrentValue(page, item));
+#endif
   if (!IsSetupPage(page) || SetupIsAction(page, item) || DeviceRow(item) == DEV_METER || DeviceRow(item) == DEV_ABOUT) return "";
   return SetupValueText(page, item, SetupCurrentValue(page, item));
 }
@@ -6167,6 +6223,9 @@ void DrawTouchCalibrationScreen() {
   DrawSetupTitle(textUI(282), 120, ActiveColor, ActiveColorSmooth);
 }
 static byte SetupValueCount() {
+#ifdef RT880X_OPEN_BOARD
+  if (menupage == AMRFSETTINGS) return menuitem == 0 ? 7 : 2;
+#endif
   if (DeviceRow(menuitem) == DEV_MODEL) return RADIO_HARDWARE_CNT;
   if (DeviceRow(menuitem) == DEV_SPI) return SPI_SPEED_COUNT;
   return 2;
@@ -6250,6 +6309,17 @@ void OpenSetupMenu() {
   setupValue = SetupCurrentValue(menupage, menuitem);
   menuopen = true;
   cueOpen();
+#ifdef RT880X_OPEN_BOARD
+  if (menupage == AMRFSETTINGS) {
+    amRFApplyError = false;
+    tft.pushImage(13, 30, 292, 170, ThemeBase() == 7 ? popupbackground_wo : popupbackground);
+    showMenuOpenTouchButtons();
+    SetupPrompt(SetupMenuLabel(menupage, menuitem));
+    DrawSetupValue();
+    CueSetupValue();
+    return;
+  }
+#endif
   if (DeviceRow(menuitem) == DEV_ABOUT) {
     ShowAbout();
     return;
@@ -6268,6 +6338,15 @@ void OpenSetupMenu() {
   CueSetupValue();
 }
 void AdjustSetupMenu(bool dir) {
+#ifdef RT880X_OPEN_BOARD
+  if (menupage == AMRFSETTINGS) {
+    if (amRFApplyError) {
+      SetupPrompt(SetupMenuLabel(menupage, menuitem));
+      amRFApplyError = false;
+    }
+  }
+  else
+#endif
   if (meterCalibrationActive || DeviceRow(menuitem) == DEV_ABOUT) return;
   const byte count = SetupValueCount();
   setupValue = (setupValue + (dir ? 1 : count - 1)) % count;
@@ -6287,6 +6366,41 @@ void AcceptSetupMenu() {
     BuildMenu();
     return;
   }
+#ifdef RT880X_OPEN_BOARD
+  if (menupage == AMRFSETTINGS) {
+    if (menuitem == 0) {
+      const byte previous = EEPROM.readByte(EE_BYTE_AM_RF_GAIN);
+      const byte next = setupValue * 6;
+      EEPROM.writeByte(EE_BYTE_AM_RF_GAIN, next);
+      if (!EEPROM.commit()) {
+        EEPROM.writeByte(EE_BYTE_AM_RF_GAIN, previous);
+        amRFApplyError = true;
+        SetupPrompt(TEXT_AM_PREAMP_SAVE_ERROR);
+        return;
+      }
+      amgain = next;
+      if (band > BAND_GAP && band != BAND_AIR) radio.setAMAttenuation(amgain);
+    } else {
+      const bool old = RT880XOpenAMPreamp();
+      const bool next = setupValue != 0;
+      if (old != next) {
+        const bool externalAM = band == BAND_LW || band == BAND_SW || (band == BAND_MW && !RT880XOpenMWFerrite());
+        const auto saved = EEPROM.readByte(EE_BYTE_RT880X_AM_PREAMP);
+        RT880XOpenSetAMPreamp(next);
+        const bool routed = !externalAM || RT880XOpenSelectRF(false);
+        if (routed) EEPROM.writeByte(EE_BYTE_RT880X_AM_PREAMP, next ? 0 : RT880X_AM_PREAMP_OFF);
+        if (!routed || !EEPROM.commit()) {
+          EEPROM.writeByte(EE_BYTE_RT880X_AM_PREAMP, saved);
+          RT880XOpenSetAMPreamp(old);
+          if (externalAM) RT880XOpenSelectRF(false);
+          amRFApplyError = true;
+          SetupPrompt(TEXT_AM_PREAMP_SAVE_ERROR);
+          return;
+        }
+      }
+    }
+  }
+#endif
   if (menupage == DEVICESETTINGS) {
     switch (DeviceRow(menuitem)) {
       case DEV_MODEL: hardwaremodel = setupValue; break;
@@ -6347,6 +6461,15 @@ void BackSetupMenu() {
   if (menuopen) {
     menuopen = false;
   } else {
+#ifdef RT880X_OPEN_BOARD
+    if (menupage == AMRFSETTINGS) {
+      menupage = AMSETTINGS;
+      menuitem = AM_RF_MENU_ITEM;
+      menuoption = ITEM7;
+      BuildMenu();
+      return;
+    }
+#endif
     menuitem = 0;
     menuoption = ITEM1;
     menupage = MAINSETTINGS;

@@ -731,6 +731,11 @@ class TEF6686 {
     void SetFreqAM(uint16_t frequency, bool scan = false);                                      // scan: only the level matters, in SSB too
     void SetFreqFine(unsigned int frequency, byte hundredths);                                  // SSB, and NFM on the air band: kHz and 10 Hz
     void SetFreqAIR(unsigned int frequency, int tens = -1);                                     // Channel name in kHz, e.g. 118005; AM with 10 Hz units: exactly that frequency
+#ifdef RT880X_OPEN_BOARD
+    bool SelectAirMixer(unsigned int frequency, int tens, bool enable);
+    bool RetuneAirDemod(unsigned int frequency, int tens, bool wasAM);
+    bool AirDirectReady() const;
+#endif
     bool getStatus(int16_t &level, uint16_t &USN, uint16_t &WAM, int16_t &offset, uint16_t &bandwidth, uint16_t &modulation, int8_t &snr);
     bool getStatusAM(int16_t &level, uint16_t &noise, uint16_t &cochannel, int16_t &offset, uint16_t &bandwidth, uint16_t &modulation, int8_t &snr);
     bool getIdentification(uint16_t &device, uint16_t &hw_version, uint16_t &sw_version);

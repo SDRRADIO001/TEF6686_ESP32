@@ -13,6 +13,9 @@
 #endif
 
 #define VERSION "v3.0.0"
+#ifdef RT880X_OPEN_BOARD
+#define RT880X_OPEN_VERSION "V0.1.0"
+#endif
 
 #define OFF                         0
 #define REVERSE                     false
@@ -188,8 +191,10 @@
 #define EE_CHECKBYTE_VALUE            20     // 0 ~ 255,add new entry, change for new value
 #define EE_PRESETS_FREQUENCY          0     // Default value when memory channel should be skipped!
 #ifdef RT880X_OPEN_BOARD
-#define EE_TOTAL_CNT                  2720  // The RT-880X Open board setting is appended.
+#define EE_TOTAL_CNT                  2721  // Board settings are appended without relocating presets.
 #define EE_BYTE_RT880X_MW_FERRITE      2719
+#define EE_BYTE_RT880X_AM_PREAMP       2720
+constexpr uint8_t RT880X_AM_PREAMP_OFF = 0xA5; // Only this explicit marker means Off.
 #else
 #define EE_TOTAL_CNT                  2719  // Total occupied eeprom bytes
 #endif
@@ -371,6 +376,9 @@ static const uint16_t FMWidths[FM_FILTERS + 1] = {0, 56, 64, 72, 84, 97, 114, 13
 #define BW_FM_OK 25
 #define BW_AM_MODE 15
 #define BW_AM_OPTION 23
+#ifdef RT880X_OPEN_BOARD
+constexpr byte BW_RF_PATH = BW_AM_OPTION + 4;  // Same column, one row below NR.
+#endif
 #define BW_AM_OK 30
 static const char* DemodNames[] = {"AM", "USB", "LSB", "NFM", "CW", "RTTY", "SAM", "WFM", "PSK"};   // In the order of DEMOD_AM and on
 static const char* BWButtonLabelsSSB[] = {"1.5", "2.1", "2.7", "4"};                 // kHz
@@ -393,7 +401,14 @@ enum LONGBANDBUTTONPRESS {
 };
 
 enum menupage {INDEX, MAINSETTINGS, AUDIOSETTINGS, DISPLAYSETTINGS, RDSSETTINGS, FMSETTINGS, AMSETTINGS, CONNECTIVITY, DXMODE, AUTOMEM, DEVICESETTINGS
+#ifdef RT880X_OPEN_BOARD
+              , AMRFSETTINGS
+#endif
               };
+#ifdef RT880X_OPEN_BOARD
+enum : uint16_t { TEXT_AM_RF = 1000, TEXT_AM_PREAMP, TEXT_AM_PREAMP_SAVE_ERROR };
+constexpr byte AM_RF_MENU_ITEM = 6;  // Former AM Antenna gain tile (zero-based).
+#endif
 
 enum AUTOMEMPIMODES {
   MEMPI_OFF = 0, MEMPI_RANGE, MEMPI_FULL
