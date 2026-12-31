@@ -10,6 +10,7 @@ using fs::FS;
 #include <lwip/dns.h>
 
 #define EIBI_FILE "/eibi.bin"
+#define EIBI_OLD "/eibi.old"
 #define EIBI_TEMP "/eibi.tmp"
 #define EIBI_HOST "eibispace.de"
 #define EIBI_PATH "/dx/eibi.txt"
@@ -83,7 +84,12 @@ static bool readTrailer(fs::File &f, EibiTrailer &t) {
   return true;
 }
 
+static void recoverSchedule() {
+  if (!SPIFFS.exists(EIBI_FILE) && SPIFFS.exists(EIBI_OLD)) SPIFFS.rename(EIBI_OLD, EIBI_FILE);
+}
+
 static void refreshStatus() {
+  recoverSchedule();
   eibiChecked = true;
   eibiPresent = false;
   eibiSeason = "--";
@@ -276,26 +282,28 @@ void EibiShow() {
 
 // A string table of the file while it is built during the download
 struct StringTable {
-  char *buf;
-  uint16_t *offs;
+  char *buf=nullptr;
+  uint16_t *offs=nullptr;
+  bool borrowed=false,full=false;
   uint16_t used, cap, count, maxcount;
 
-  bool init(uint16_t bytes, uint16_t entries) {
-    buf = (char*)malloc(bytes);
-    offs = (uint16_t*)malloc(entries * sizeof(uint16_t));
+  bool init(uint16_t bytes, uint16_t entries,uint8_t *pool=nullptr) {
+    borrowed=pool!=nullptr;
+    buf=borrowed?(char*)pool:(char*)malloc(bytes);
+    offs=borrowed?(uint16_t*)(pool+bytes):(uint16_t*)malloc(entries*sizeof(uint16_t));
     used = count = 0;
     cap = bytes;
     maxcount = entries;
     return buf && offs;
   }
   void release() {
-    free(buf); free(offs);
+    if(!borrowed){free(buf);free(offs);}
     buf = nullptr; offs = nullptr;
   }
   int add(const char *s) {                                          // index of s, added when new
     for (uint16_t i = 0; i < count; i++) if (strcmp(buf + offs[i], s) == 0) return i;
     size_t len = strlen(s) + 1;
-    if (count >= maxcount || used + len > cap) return -1;
+    if (count >= maxcount || used + len > cap){full=true;return -1;}
     memcpy(buf + used, s, len);
     offs[count] = used;
     used += len;
@@ -488,21 +496,71 @@ static void copyHeaderField(const char *line, const char *key, char *out, size_t
   out[n] = 0;
 }
 
+// The parser and partial text line survive a reconnect. Only append the
+// exact remaining byte range of the same entity (never a fresh HTTP 200).
+static bool requestSchedule(WiFiClient &client,long offset,long &total,char *tag){
+  char line[288],etag[80]={};
+  const int len=offset?snprintf(line,sizeof line,"GET " EIBI_PATH " HTTP/1.0\r\nHost: " EIBI_HOST "\r\nUser-Agent: TEF6686_ESP32\r\nRange: bytes=%ld-\r\nIf-Range: %s\r\nConnection: close\r\n\r\n",offset,tag):
+    snprintf(line,sizeof line,"GET " EIBI_PATH " HTTP/1.0\r\nHost: " EIBI_HOST "\r\nUser-Agent: TEF6686_ESP32\r\nConnection: close\r\n\r\n");
+  if(len<=0||len>=int(sizeof line)||client.print(line)!=size_t(len))return false;
+  if(!readHttpLine(client,line,sizeof line,10000)||strncmp(line,"HTTP/1.",7)||strlen(line)<12)return false;
+  int status=atoi(line+9);
+  if(status!=(offset?206:200)){eibiDetail=String("HTTP ")+String(status);return false;}
+  long length=-1,first=-1,last=-1,size=-1;
+  for(int h=0;h<48;++h){
+    if(!readHttpLine(client,line,sizeof line,10000))return false;
+    if(!*line){
+      if(length<=0||length>4194304L)return false;
+      if(offset)return first==offset&&last==total-1&&size==total&&length==total-offset&&*tag&&!strcmp(tag,etag);
+      total=length;strcpy(tag,etag);return true;
+    }
+    if(!strncasecmp(line,"Content-Length:",15))length=atol(line+15);
+    if(!strncasecmp(line,"Transfer-Encoding:",18))return false;
+    if(!strncasecmp(line,"Content-Range: bytes ",21)&&sscanf(line+21,"%ld-%ld/%ld",&first,&last,&size)!=3)return false;
+    if(!strncasecmp(line,"ETag: ",6)&&line[6]=='"'&&strlen(line+6)<sizeof etag&&line[strlen(line)-1]=='"'&&!strchr(line+6,'\r'))strcpy(etag,line+6);
+  }
+  return false;
+}
+static bool publishSchedule(){
+  fs::File check=SPIFFS.open(EIBI_TEMP,"r");EibiTrailer trailer{};
+  const bool valid=check&&readTrailer(check,trailer)&&trailer.records>=100&&trailer.tables[0]==trailer.records*sizeof(EibiRecord)&&
+    trailer.tables[3]<check.size()-sizeof(trailer);
+  if(check)check.close();
+  if(!valid){eibiError=10;return false;}
+  bool prior=SPIFFS.exists(EIBI_FILE);
+  if(prior){
+    if(SPIFFS.exists(EIBI_OLD)&&!SPIFFS.remove(EIBI_OLD))return false;
+    if(!SPIFFS.rename(EIBI_FILE,EIBI_OLD))return false;
+  }
+  if(!SPIFFS.rename(EIBI_TEMP,EIBI_FILE)){
+    if(prior)SPIFFS.rename(EIBI_OLD,EIBI_FILE);
+    return false;
+  }
+  if(prior)SPIFFS.remove(EIBI_OLD);
+  return true;
+}
+
 bool EibiDownload(void (*progress)(byte percent)) {
   eibiError = 0;
   eibiDetail = "heap " + String(ESP.getFreeHeap() / 1024) + "/" + String(ESP.getMaxAllocHeap() / 1024) + " KB";
   if (WiFi.status() != WL_CONNECTED) { eibiError = 1; return false; }
 
   eibiChecked = false;                                              // status is re-read afterwards
-  SPIFFS.remove(EIBI_FILE);                                         // no room for two schedules
+  recoverSchedule();
+  if (!SPIFFS.exists(EIBI_FILE) && SPIFFS.exists(EIBI_OLD)) { eibiError=9; eibiDetail="restore"; return false; }
   SPIFFS.remove(EIBI_TEMP);
-  if (EibiFreeBytes() < EIBI_MIN_FREE) { eibiError = 2; return false; }
-
-  StringTable tables[4];
-  if (!tables[TBL_NAME].init(16384, 1500) || !tables[TBL_ITU].init(1024, 255) || !tables[TBL_LANG].init(2048, 2047) || !tables[TBL_TGT].init(1024, 255)) {
-    for (byte i = 0; i < 4; i++) tables[i].release();
-    eibiError = 3;
-    return false;
+  if (EibiFreeBytes() < EIBI_MIN_FREE) { eibiError = 2;eibiDetail=String(EibiFreeBytes()/1024)+"K free"; return false; }
+  // The caller has released all main sprites until EibiDownload returns.
+  constexpr uint16_t bytes[]={16384,1024,2048,1024},entries[]={1500,255,2047,255};
+  size_t need=0;for(int i=0;i<4;++i)need+=bytes[i]+2*entries[i];
+  auto *pool=(uint8_t*)FontSprite::ArenaFree(need);
+  StringTable tables[4]{};
+  for(int i=0;i<4;++i){
+    if(!tables[i].init(bytes[i],entries[i],pool)){
+      for(auto &t:tables){t.release();}
+      eibiError=3;return false;
+    }
+    if(pool)pool+=bytes[i]+2*entries[i];
   }
 
   bool ok = false;
@@ -519,19 +577,11 @@ bool EibiDownload(void (*progress)(byte percent)) {
         break;
       }
     }
-    client.print("GET " EIBI_PATH " HTTP/1.0\r\nHost: " EIBI_HOST "\r\nUser-Agent: TEF6686_ESP32\r\nConnection: close\r\n\r\n");
-
-    char line[128];
-    long contentLength = -1;
-    eibiError = 5;
-    if (!readHttpLine(client, line, sizeof(line), 10000) || strncmp(line, "HTTP/1.", 7) != 0 || strstr(line, " 200 ") == nullptr) break;
-    bool headersOk = false;
-    while (readHttpLine(client, line, sizeof(line), 10000)) {
-      if (line[0] == 0) { headersOk = true; break; }
-      if (strncasecmp(line, "Content-Length:", 15) == 0) contentLength = atol(line + 15);
-    }
-    if (!headersOk) break;
-
+    char line[128],tag[80]={};
+    long contentLength=-1;
+    eibiError=5;eibiDetail="header";
+    if(!requestSchedule(client,0,contentLength,tag))break;
+    eibiDetail="open";
     file = SPIFFS.open(EIBI_TEMP, "w");
     if (!file) { eibiError = 6; break; }
     eibiError = 7;
@@ -550,16 +600,29 @@ bool EibiDownload(void (*progress)(byte percent)) {
     unsigned long lastData = millis();
     bool failed = false;
 
-    while (millis() - lastData < 10000) {
-      int avail = client.available();
-      if (avail <= 0) {
-        if (!client.connected()) break;
-        delay(1);
-        continue;
+    const uint32_t began=millis();
+    byte retries=0;
+    const char *why="idle";
+    while(received<contentLength && uint32_t(millis()-began)<240000){
+      const int avail=client.available();
+      const int n=avail>0?client.read(chunk,avail>int(sizeof chunk)?sizeof chunk:avail):0;
+      if(n<=0){
+        const bool connected=client.connected();
+        if(connected&&uint32_t(millis()-lastData)<20000){delay(1);continue;}
+        why=connected?"idle":"cut";
+        client.stop();
+        if(WiFi.status()!=WL_CONNECTED){why="wifi";break;}
+        if(received && !*tag)break;
+        bool resumed=false;
+        while(retries<3){
+          delay(250*++retries);
+          if(client.connect(host,80,5000)&&requestSchedule(client,received,contentLength,tag)){resumed=true;break;}
+          client.stop();why="retry";
+        }
+        if(!resumed)break;
+        lastData=millis();continue;
       }
-      int n = client.read(chunk, avail > (int)sizeof(chunk) ? sizeof(chunk) : avail);
-      if (n <= 0) continue;
-      lastData = millis();
+      if(n>contentLength-received){why="size";break;}
       received += n;
       for (int i = 0; i < n; i++) {
         char c = chunk[i];
@@ -572,7 +635,8 @@ bool EibiDownload(void (*progress)(byte percent)) {
           lineLen = 0;
         } else if (c != '\r' && lineLen < sizeof(line) - 1) line[lineLen++] = c;
       }
-      if (!writer.ok) { failed = true; break; }
+      if(!writer.ok){failed=true;break;}
+      lastData=millis(); // exclude local SPIFFS write latency from network idle
       if (progress && contentLength > 0) {
         byte percent = received >= contentLength ? 100 : (received * 100) / contentLength;
         if (percent != lastPercent) { progress(percent); lastPercent = percent; }
@@ -587,7 +651,13 @@ bool EibiDownload(void (*progress)(byte percent)) {
       lineLen = 0;
       if (!writer.ok) failed = true;
     }
-    if (failed || (contentLength > 0 && received < contentLength)) break;
+    if(failed){eibiError=8;eibiDetail="write";break;}
+    if(received!=contentLength){
+      if(uint32_t(millis()-began)>=240000)why="limit";
+      eibiDetail=String(why)+" "+String((received*100)/contentLength)+"%";break;
+    }
+    if(tables[0].full||tables[1].full||tables[2].full||tables[3].full){eibiError=8;eibiDetail="table";break;}
+    eibiDetail="save";
 
     eibiError = 8;
     writer.finish();
@@ -609,7 +679,7 @@ bool EibiDownload(void (*progress)(byte percent)) {
   client.stop();
   for (byte i = 0; i < 4; i++) tables[i].release();
 
-  if (ok && !SPIFFS.rename(EIBI_TEMP, EIBI_FILE)) { ok = false; eibiError = 9; }
+  if(ok){eibiError=9;eibiDetail="verify";ok=publishSchedule();if(ok)eibiError=0;}
   if (!ok) SPIFFS.remove(EIBI_TEMP);
   refreshStatus();
   eibiDirty = true;
